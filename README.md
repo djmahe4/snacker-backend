@@ -25,6 +25,7 @@ Welcome to the **SNACKER Backend** repository. This repository houses the comple
 - [Raspberry Pi Deployment Guide](#-raspberry-pi-deployment-guide)
   - [Automated Setup](#automated-setup)
   - [Systemd Services](#systemd-services)
+  - [Daily Report & Product Management](#daily-report--product-management)
   - [Debugging](#debugging)
   - [Nginx Reverse Proxy](#nginx-reverse-proxy)
 - [Domain Migration & Production Guide (Docs)](#-domain-migration--production-guide)
@@ -445,6 +446,34 @@ sudo journalctl -u snacker-vending.service -f
 # YouPI-PG payment gateway transactions
 sudo journalctl -u youpi-pg.service -f
 ```
+
+---
+
+### Daily Report & Product Management
+
+Run these from `~/snacker-backend` on the Pi (they need the Firebase service account key). Nothing has to be restarted.
+
+**Daily report** (read-only). One day, midnight to midnight India time: snack orders dispensed, wallet top-ups credited, and payments YouPI-PG confirmed with the customer's checkout name and phone. Payments that never reached a wallet are marked `NOT CREDITED`. `FAILED` payments and jammed orders are not listed.
+
+```bash
+node firebase/daily-report.js               # today
+node firebase/daily-report.js 2026-12-29    # a specific day
+```
+
+The output contains customers' personal details, so do not post it publicly. The YouPI-PG section reads `../youpi-pg/data/youpi_pg.sqlite`; set `YOUPI_DB_PATH` if it is elsewhere.
+
+**View and delete snacks/drinks.** `delete` and `dedupe` only show a preview; run the same command again with `--apply` to delete.
+
+| Command | What it does |
+| :--- | :--- |
+| `node firebase/products.js` | Lists every product and marks same-named ones |
+| `node firebase/products.js delete "Lays"` | Deletes **every** product with that name (full name, any capitals) |
+| `node firebase/products.js delete A1 coca-cola` | Deletes by slot or ID, several at once. If any term matches nothing, nothing is deleted |
+| `node firebase/products.js dedupe` | Same name **and** slot: keeps the copy with the most stock (stock is not added together) |
+| `node firebase/products.js dedupe --any-slot` | Same name in **any** slot: keeps one |
+| `node firebase/clear-stock.js --apply` | Hides everything from the shop by setting stock to 0, without deleting |
+
+Deleted products are first saved to `firebase/deleted-products-<time>.json` (gitignored; there is no restore command). If a paid order that has not been collected includes a deleted snack, the script warns you: keep that snack in the machine.
 
 ---
 

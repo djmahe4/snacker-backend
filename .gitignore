@@ -78,3 +78,6 @@ Desktop.ini
 
 # Pi deployment config (paths/ports, per machine)
 hardware/pi/pi.conf
+
+# Copies saved by firebase/products.js before deleting
+firebase/deleted-products-*.json
