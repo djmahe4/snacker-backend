@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
  *   - snack orders dispensed        (Firestore `orders`, status "completed", by completedAt)
  *   - wallet top-ups credited       (Firestore `payments`, by timeStamp)
  *   - payments confirmed by YouPI-PG (its SQLite file, when found on this machine),
- *     flagging any that never reached a wallet
+ *     with the customer's name and phone, flagging any that never reached a wallet
+ *
+ * The output contains customers' personal details: do not post it publicly.
  *
  *   node firebase/daily-report.js               today
  *   node firebase/daily-report.js 2026-12-29    a specific day
@@ -34,10 +36,11 @@ export async function gatewayPayments(dbPath, { start, end }) {
   try {
     return db
       .prepare(
-        `SELECT order_id AS orderId, amount_paise AS paise, status, completed_at AS at
-           FROM payment_sessions
-          WHERE status IN (${PAID.map(() => "?").join(",")}) AND completed_at >= ? AND completed_at < ?
-          ORDER BY completed_at`,
+        `SELECT s.order_id AS orderId, s.amount_paise AS paise, s.status, s.completed_at AS at,
+                c.name AS name, c.mobile_number AS phone
+           FROM payment_sessions s LEFT JOIN customers c ON c.id = s.customer_id
+          WHERE s.status IN (${PAID.map(() => "?").join(",")}) AND s.completed_at >= ? AND s.completed_at < ?
+          ORDER BY s.completed_at`,
       )
       .all(...PAID, start.toISOString(), end.toISOString());
   } finally {
@@ -63,15 +66,24 @@ export async function report(firestore, day, dbPath, print = console.log) {
   ]);
 
   const orders = orderSnap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((o) => o.status === "completed");
+  const topups = paymentSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+  // Snacker account names. Firestore holds no phone numbers; those come from YouPI-PG below.
+  const userIds = [...new Set([...orders, ...topups].map((r) => r.userId).filter(Boolean))];
+  const users = userIds.length
+    ? await firestore.getAll(...userIds.map((id) => firestore.collection("users").doc(id)))
+    : [];
+  const names = new Map(users.filter((d) => d.exists).map((d) => [d.id, d.data().name]));
+  const nameOf = (r) => names.get(r.userId) || "(no name)";
+
   print(`\n== Snack orders completed on ${day}: ${orders.length}, ${sum(orders, (o) => Number(o.amount) || 0)} points`);
   for (const o of orders) {
     const items = (o.products || []).map((p) => `${p.count ?? 1}x ${p.name}`).join(", ");
-    print(`  ${time(o.completedAt.toDate())}  ${o.id}  ${o.amount}  ${items}`);
+    print(`  ${time(o.completedAt.toDate())}  ${o.id}  ${o.amount}  ${nameOf(o)}  ${items}`);
   }
 
-  const topups = paymentSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
   print(`\n== Wallet top-ups credited: ${topups.length}, Rs ${sum(topups, (p) => Number(p.amount) || 0)}`);
-  for (const p of topups) print(`  ${time(p.timeStamp.toDate())}  ${p.id}  ${p.amount}  UTR ${p.utr || "-"}`);
+  for (const p of topups) print(`  ${time(p.timeStamp.toDate())}  ${p.id}  ${p.amount}  ${nameOf(p)}  UTR ${p.utr || "-"}`);
 
   if (!fs.existsSync(dbPath)) {
     print(`\n== YouPI-PG: skipped, no database at ${dbPath}`);
@@ -84,7 +96,7 @@ export async function report(firestore, day, dbPath, print = console.log) {
   print(`\n== YouPI-PG payments confirmed: ${paid.length}, Rs ${sum(paid, (p) => p.paise / 100)}`);
   for (const p of paid) {
     const flag = credited.has(p.orderId) ? "" : "  <-- NOT CREDITED to a wallet";
-    print(`  ${time(new Date(p.at))}  ${p.orderId}  ${(p.paise / 100).toFixed(2)}  ${p.status}${flag}`);
+    print(`  ${time(new Date(p.at))}  ${p.orderId}  ${(p.paise / 100).toFixed(2)}  ${p.name || "(no name)"}  ${p.phone || "(no phone)"}  ${p.status}${flag}`);
   }
 }
 
